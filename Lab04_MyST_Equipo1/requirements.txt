@@ -1,0 +1,11 @@
+# Versiones tomadas de tus notebooks S18/S19. Corre `pip freeze` y ajusta antes de entregar.
+numpy==1.26.4
+pandas>=2.0
+gymnasium==1.4.0
+stable-baselines3==2.9.2
+torch==2.9.0
+matplotlib
+scipy
+scikit-learn
+statsmodels
+pytest

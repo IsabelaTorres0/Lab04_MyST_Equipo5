@@ -234,7 +234,7 @@ def test_breakeven_winrate_formulas():
 
 @pytest.mark.parametrize("t", [300, 700, 1100])
 def test_pipeline_truncation(t):
-    df = load_stock(DATA, "4h")
+    df = load_stock(DATA)
     full = run_pipeline(df)
     part = run_pipeline(df.iloc[:t + 1])
     cols = ["sma_10", "sma_100", "rsi_14", "macd", "macd_signal", "bb_mid",
