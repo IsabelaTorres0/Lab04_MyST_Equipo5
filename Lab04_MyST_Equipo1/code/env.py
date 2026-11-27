@@ -12,29 +12,39 @@ Convenciones (fijadas para evitar look-ahead):
   * Un step con posición abierta simula internamente todas las barras hasta el cierre
     (semi-Markov): info["duration"] trae la duración real para el replay buffer.
   * Posición unitaria 1x (todo el capital, sin apalancamiento).
-  
+
+Entorno Gymnasium semi-Markov para BTCUSDT horario (v2: SL/TP admite arrays causales).
 """
 from __future__ import annotations
-
 import gymnasium as gym
 import numpy as np
 import pandas as pd
 from gymnasium import spaces
 
-from reward import trade_outcome, trade_reward
-
 OBS_CLIP = 10.0
 FLAT, LONG, SHORT = 0, 1, 2
+
+
+def trade_outcome(side, entry, exit_, cost):
+    gross = side * (exit_ / entry - 1.0)
+    costs = cost * (1.0 + exit_ / entry)
+    return gross, costs, gross - costs
+
+
+def trade_reward(net_return, duration=1, mode="net_return"):
+    if mode == "net_return":
+        return float(net_return)
+    if mode == "log_net_return":
+        return float(np.log1p(max(net_return, -0.999999)))
+    raise ValueError(f"modo de recompensa desconocido: {mode}")
 
 
 class TradingEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, df: pd.DataFrame, feature_cols, horizon: int = 24,
-                 sl_pct: float = 0.02, tp_pct: float = 0.03, cost: float = 0.00125,
-                 init_cash: float = 100_000.0, episode_len: int | None = 720,
-                 ruin_frac: float = 0.5, stop_first: bool = True,
-                 reward_mode: str = "net_return"):
+    def __init__(self, df, feature_cols, horizon=24, sl_pct=0.02, tp_pct=0.03, cost=0.00125,
+                 init_cash=100_000.0, episode_len=720, ruin_frac=0.5, stop_first=True,
+                 reward_mode="net_return"):
         super().__init__()
         cols = ["open", "high", "low", "close", *feature_cols]
         missing = [c for c in cols if c not in df.columns]
@@ -50,23 +60,30 @@ class TradingEnv(gym.Env):
         n = len(df)
         if episode_len is not None and episode_len > n - 1:
             raise ValueError("episode_len excede los datos disponibles")
-        self.horizon, self.sl_pct, self.tp_pct, self.cost = horizon, sl_pct, tp_pct, cost
+
+        # SL/TP: escalar fijo o array causal alineado con df (p.ej. k * ATR% calculado solo con datos pasados)
+        self.sl_arr = np.asarray(sl_pct, float) if not np.isscalar(sl_pct) else None
+        self.sl_scalar = sl_pct if np.isscalar(sl_pct) else None
+        self.tp_arr = np.asarray(tp_pct, float) if not np.isscalar(tp_pct) else None
+        self.tp_scalar = tp_pct if np.isscalar(tp_pct) else None
+        for arr, nombre in ((self.sl_arr, "sl_pct"), (self.tp_arr, "tp_pct")):
+            if arr is not None and len(arr) != n:
+                raise ValueError(f"{nombre} como array debe tener la misma longitud que df")
+
+        self.horizon, self.cost = horizon, cost
         self.init_cash, self.episode_len, self.ruin_frac = init_cash, episode_len, ruin_frac
         self.stop_first, self.reward_mode = stop_first, reward_mode
         self.action_space = spaces.Discrete(3)
         self.observation_space = spaces.Box(-OBS_CLIP, OBS_CLIP, shape=(self.X.shape[1] + 2,), dtype=np.float32)
-        self._trades: list[dict] = []
+        self._trades = []
 
-    # ------------------------------------------------------------------ utilidades
-    def _obs(self) -> np.ndarray:
-        # features de la barra t (ya causales) + estado físico: retorno de equity y drawdown
+    def _obs(self):
         extra = [self.equity / self.init_cash - 1.0, self.equity / self.peak - 1.0]
         return np.clip(np.concatenate([self.X[self.t], extra]), -OBS_CLIP, OBS_CLIP).astype(np.float32)
 
-    def trade_log(self) -> pd.DataFrame:
+    def trade_log(self):
         return pd.DataFrame(self._trades)
 
-    # ------------------------------------------------------------------ gymnasium
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         n = len(self.c)
@@ -81,7 +98,6 @@ class TradingEnv(gym.Env):
         self.equity = self.peak = self.init_cash
         self._trades = []
         return self._obs(), {"start": start}
-    
 
     def step(self, action):
         a = int(action)
@@ -90,10 +106,12 @@ class TradingEnv(gym.Env):
             return self._obs(), 0.0, False, self.t >= self.end, {"duration": 1, "equity": self.equity}
 
         side = 1 if a == LONG else -1
-        entry_idx = self.t + 1                      # t < end garantizado => entry_idx <= end
+        entry_idx = self.t + 1
         entry = self.o[entry_idx]
-        stop = entry * (1 - side * self.sl_pct)
-        take = entry * (1 + side * self.tp_pct)
+        sl_now = self.sl_scalar if self.sl_scalar is not None else self.sl_arr[entry_idx]
+        tp_now = self.tp_scalar if self.tp_scalar is not None else self.tp_arr[entry_idx]
+        stop = entry * (1 - side * sl_now)
+        take = entry * (1 + side * tp_now)
         last = min(entry_idx + self.horizon - 1, self.end)
 
         for j in range(entry_idx, last + 1):
@@ -121,9 +139,9 @@ class TradingEnv(gym.Env):
             entry_time=self.index[entry_idx], exit_time=self.index[exit_idx], side=side,
             exit_reason=reason, entry_price=entry, exit_price=exit_price, size=size,
             gross_pnl=size * gross, costs=size * costs, net_pnl=size * net,
-            duration=duration, ambiguous=ambiguous))
+            duration=duration, ambiguous=ambiguous, sl_pct=sl_now, tp_pct=tp_now))
 
-        self.t = exit_idx                           # siguiente decisión: cierre de la barra de salida
+        self.t = exit_idx
         reward = trade_reward(net, duration, self.reward_mode)
         terminated = bool(self.equity <= self.ruin_frac * self.init_cash)
         truncated = bool(self.t >= self.end and not terminated)
