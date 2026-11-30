@@ -4,7 +4,7 @@ Microestructuras y Sistemas de Trading · ITESO
 
 **Integrantes:** Isabela Torres · Andrea Santoyo
 
-**Nivel de alcance:** formulación semi-Markov completa en el marco de Powell, entorno Gymnasium con gestor de posiciones (SL/TP/horizonte), descuento γ^duración en el replay/rollout buffer, dos algoritmos de SB3 (PPO y DQN), protocolo walk-forward de 4 folds con 3 semillas, benchmarks con costos, ablación por familia de variables y experimentos de sensibilidad (resolución intrabarra y retraso de una barra).
+**Nivel de alcance:** formulación semi-Markov completa en el marco de Powell, entorno Gymnasium con gestor de posiciones (SL/TP/horizonte), descuento γ^duración en el replay/rollout buffer, dos algoritmos de SB3 (PPO y DQN) con early stopping por validación y costo de entrenamiento como hiperparámetro contra la sobreoperación, protocolo walk-forward de 4 folds con 3 semillas, benchmarks con costos, ablación por familia de variables y experimentos de sensibilidad (resolución intrabarra y retraso de una barra).
 
 ## Estructura
 
@@ -38,7 +38,7 @@ python scripts/download_sp500.py   # solo si data/sp500_daily.csv no existe
 python main.py
 ```
 
-Corre todo el pipeline con semillas fijas (42 global; 0, 1 y 2 para los agentes) y escribe los artefactos en `artifacts/`. En una laptop con CPU tarda alrededor de una hora. Para una prueba rápida (1 fold, 1 semilla, pocos pasos): `python main.py --quick`.
+Corre todo el pipeline con semillas fijas (42 global; 0, 1 y 2 para los agentes) y escribe los artefactos en `artifacts/`. En una laptop con CPU tarda entre 30 y 60 minutos. Para entrenar en paralelo: `python main.py --folds 1 3` y `python main.py --folds 2 4` en dos terminales y luego `python main.py`. Para una prueba rápida (1 fold, 1 semilla, pocos pasos): `python main.py --quick`.
 
 Los modelos entrenados se guardan en `artifacts/models/` (fuera de git); si existen, `main.py` los reutiliza en lugar de reentrenar.
 

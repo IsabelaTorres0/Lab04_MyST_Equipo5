@@ -59,20 +59,22 @@ def baselines(df, features, n_random: int = 10) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def fit_cached(train_df, features, cfg, seed, timesteps, tag):
-    """Entrena o, si ya existe en artifacts/models, carga el modelo y su curva (misma semilla y config)."""
+def fit_cached(train_df, features, cfg, seed, timesteps, tag, val_df):
+    """Entrena con early stopping en validación o, si ya existe en artifacts/models, carga modelo, curva e historial."""
     from stable_baselines3 import DQN, PPO
-    stem = f"{tag}_{cfg}_seed{seed}_t{timesteps}".replace(".", "p")
-    zip_path, csv_path = ART / "models" / f"{stem}.zip", ART / "models" / f"{stem}.csv"
-    if zip_path.exists() and csv_path.exists():
+    stem = f"{tag}_{cfg}_seed{seed}_t{timesteps}_es".replace(".", "p")
+    base = ART / "models" / stem
+    zip_path, curve_path, hist_path = (base.with_name(stem + ext) for ext in (".zip", "_curve.csv", "_val.csv"))
+    if zip_path.exists() and curve_path.exists() and hist_path.exists():
         algo = PPO if cfg.startswith("ppo") else DQN
-        curve = pd.read_csv(csv_path)
+        curve = pd.read_csv(curve_path)
         curve.attrs["seconds"] = float("nan")
-        return algo.load(zip_path, device="cpu"), curve
-    model, curve = train_model(train_df, features, cfg, seed=seed, timesteps=timesteps)
+        return algo.load(zip_path, device="cpu"), curve, pd.read_csv(hist_path)
+    model, curve, hist = train_model(train_df, features, cfg, seed=seed, timesteps=timesteps, val_df=val_df)
     model.save(zip_path)
-    curve.to_csv(csv_path, index=False)
-    return model, curve
+    curve.to_csv(curve_path, index=False)
+    hist.to_csv(hist_path, index=False)
+    return model, curve, hist
 
 
 def lagged(df: pd.DataFrame, cols: list[str], lag: int = 1) -> pd.DataFrame:
@@ -82,14 +84,14 @@ def lagged(df: pd.DataFrame, cols: list[str], lag: int = 1) -> pd.DataFrame:
     return out
 
 
-def main(quick: bool = False):
+def main(quick: bool = False, only_folds: list[int] | None = None):
     t_start = time.time()
     set_seeds()
     ART.mkdir(exist_ok=True)
     (ART / "models").mkdir(exist_ok=True)
     timesteps = 8_000 if quick else 50_000
     seeds = SEEDS[:1] if quick else SEEDS
-    folds = [1] if quick else list(FOLDS)
+    folds = [1] if quick else (only_folds or list(FOLDS))
 
     data = load_dataset()
     sp = load_sp500()
@@ -104,7 +106,7 @@ def main(quick: bool = False):
     calibrate_sltp(data.loc[:FOLDS[1]["train"][1]]).to_csv(ART / "calibration_sltp.csv", index=False)
 
     val_rows, test_rows, sens_rows, abl_rows, base_rows, seed_rows = [], [], [], [], [], []
-    all_test_trades, corr_rows = [], []
+    all_test_trades, corr_rows, es_rows = [], [], []
     for k in folds:
         print(f"\n===== fold {k} =====")
         parts = split_fold(data, k)
@@ -119,22 +121,28 @@ def main(quick: bool = False):
         bench_va = {"btc_bh": buy_and_hold(va), "sp500": sp500_benchmark(sp, va.index)}
         models, curves = {}, {}
         for cfg in list(PPO_GRID) + list(DQN_GRID):
-            model, curve = fit_cached(tr, FEATURES, cfg, 0, timesteps, f"fold{k}")
+            model, curve, hist = fit_cached(tr, FEATURES, cfg, 0, timesteps, f"fold{k}", va)
             lg, _ = run_policy(model, va, FEATURES)
             m = strategy_metrics(lg, va, bench_va)
+            best = hist.loc[hist["val_sharpe"].idxmax()]
             val_rows.append(dict(fold=k, config=cfg, algoritmo=cfg.split("_")[0], semilla=0,
+                                 cost_mult_train=float(cfg.split("_c")[-1]), best_step=int(best["step"]),
+                                 sharpe_ultimo_checkpoint=hist["val_sharpe"].iloc[-1],
                                  train_seconds=round(curve.attrs.get("seconds", float("nan")), 1), **m))
+            es_rows.append(hist.assign(fold=k, config=cfg, semilla=0))
             models[(cfg, 0)], curves[(cfg, 0)] = model, curve
             print(f"  val {cfg:22s} sharpe={m['sharpe']:6.2f} ret={m['total_return']:7.2%} trades={m['n_trades']}")
         vdf = pd.DataFrame([r for r in val_rows if r["fold"] == k])
-        best = {alg: vdf[vdf.algoritmo == alg].sort_values("sharpe", ascending=False).config.iloc[0]
+        best_cfg = {alg: vdf[vdf.algoritmo == alg].sort_values("sharpe", ascending=False).config.iloc[0]
                 for alg in ("ppo", "dqn")}
+        best = best_cfg
         print(f"  seleccionados: {best}")
 
         # 4. Semillas adicionales con los hiperparámetros congelados
         for alg, cfg in best.items():
             for s in seeds[1:]:
-                models[(cfg, s)], curves[(cfg, s)] = fit_cached(tr, FEATURES, cfg, s, timesteps, f"fold{k}")
+                models[(cfg, s)], curves[(cfg, s)], hist = fit_cached(tr, FEATURES, cfg, s, timesteps, f"fold{k}", va)
+                es_rows.append(hist.assign(fold=k, config=cfg, semilla=s))
         training_curve({f"{cfg} s{s}": curves[(cfg, s)] for cfg in best.values() for s in seeds},
                        ART / f"training_curves_fold_{k}.png",
                        f"Fold {k}: recompensa por episodio (PPO y DQN, {len(seeds)} semillas)")
@@ -192,7 +200,7 @@ def main(quick: bool = False):
                              ret_val=full["total_return"]))
         for fam, cols in FEATURE_FAMILIES.items():
             feats = [f for f in FEATURES if f not in cols]
-            model, _ = fit_cached(tr, feats, cfg, 0, timesteps, f"fold{k}_sin_{fam}")
+            model, _, _ = fit_cached(tr, feats, cfg, 0, timesteps, f"fold{k}_sin_{fam}", va)
             lg, _ = run_policy(model, va, feats)
             m = metrics(mark_to_market(lg, va), lg)
             abl_rows.append(dict(fold=k, sin_familia=fam, sharpe_val=m["sharpe"], ret_val=m["total_return"]))
@@ -206,6 +214,7 @@ def main(quick: bool = False):
                          aggregate(per_fold).assign(nivel="agregado")], ignore_index=True)
     summary.to_csv(ART / "metrics_summary.csv", index=False)
     pd.DataFrame(seed_rows).to_csv(ART / "seed_dispersion.csv", index=False)
+    pd.concat(es_rows, ignore_index=True).to_csv(ART / "early_stopping_validation.csv", index=False)
     pd.DataFrame(sens_rows).to_csv(ART / "sensitivity_intrabar_delay.csv", index=False)
     abl = pd.DataFrame(abl_rows)
     abl.to_csv(ART / "ablation.csv", index=False)
@@ -231,4 +240,6 @@ if __name__ == "__main__":
     warnings.filterwarnings("ignore")
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="corrida corta de humo (1 fold, 1 semilla)")
-    main(ap.parse_args().quick)
+    ap.add_argument("--folds", type=int, nargs="*", help="solo estos folds (útil para entrenar en paralelo)")
+    args = ap.parse_args()
+    main(args.quick, args.folds)
