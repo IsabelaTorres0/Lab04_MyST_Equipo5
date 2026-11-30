@@ -12,8 +12,7 @@ Convenciones (fijadas para evitar look-ahead):
   * Un step con posición abierta simula internamente todas las barras hasta el cierre
     (semi-Markov): info["duration"] trae la duración real para el replay buffer.
   * Posición unitaria 1x (todo el capital, sin apalancamiento).
-
-Entorno Gymnasium semi-Markov para BTCUSDT horario (v2: SL/TP admite arrays causales).
+  * SL/TP aceptan un escalar o un array causal alineado con df (k * sigma calculada con datos pasados).
 """
 from __future__ import annotations
 import gymnasium as gym
@@ -21,22 +20,10 @@ import numpy as np
 import pandas as pd
 from gymnasium import spaces
 
+from reward import trade_outcome, trade_reward
+
 OBS_CLIP = 10.0
 FLAT, LONG, SHORT = 0, 1, 2
-
-
-def trade_outcome(side, entry, exit_, cost):
-    gross = side * (exit_ / entry - 1.0)
-    costs = cost * (1.0 + exit_ / entry)
-    return gross, costs, gross - costs
-
-
-def trade_reward(net_return, duration=1, mode="net_return"):
-    if mode == "net_return":
-        return float(net_return)
-    if mode == "log_net_return":
-        return float(np.log1p(max(net_return, -0.999999)))
-    raise ValueError(f"modo de recompensa desconocido: {mode}")
 
 
 class TradingEnv(gym.Env):
