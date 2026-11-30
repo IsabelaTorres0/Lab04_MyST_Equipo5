@@ -88,8 +88,8 @@ def aggregate(per_fold: pd.DataFrame, group: str = "strategy") -> pd.DataFrame:
 
 
 def worst_trades(trades: pd.DataFrame, raw: pd.DataFrame, state_cols: list[str], k: int = 3) -> pd.DataFrame:
-    """Las k operaciones con mayor pérdida neta, con las variables de estado en el momento de decidir (t)."""
-    w = trades.nsmallest(k, "net_pnl").copy()
+    """Las k operaciones con mayor pérdida neta en % del capital, con las variables de estado en el momento de decidir (t)."""
+    w = trades.assign(net_return=trades["net_pnl"] / trades["size"]).nsmallest(k, "net_return").copy()
     decision_t = w["entry_time"] - pd.Timedelta(hours=1)
     states = raw.reindex(decision_t)[state_cols].reset_index(drop=True)
     return pd.concat([w.reset_index(drop=True), states.add_prefix("state_")], axis=1)
