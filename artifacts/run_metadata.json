@@ -36,6 +36,6 @@
     "pandas": "3.0.5"
   },
   "python": "3.13.18",
-  "minutes": 1.2,
+  "minutes": 1.4,
   "sp500_available": true
 }
