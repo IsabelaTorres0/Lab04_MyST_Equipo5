@@ -1,0 +1,41 @@
+{
+  "seed": 42,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "timesteps": 50000,
+  "folds": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "features": [
+    "ret_1",
+    "ret_6",
+    "ret_24",
+    "ret_168",
+    "rsi_14",
+    "vol_24",
+    "vol_168",
+    "range_1",
+    "vol_ratio",
+    "dist_sma_168",
+    "dist_sma_720",
+    "volume_z",
+    "vol_ewm",
+    "vol_ewm_se"
+  ],
+  "versions": {
+    "stable_baselines3": "2.9.2",
+    "gymnasium": "1.4.0",
+    "torch": "2.15.0+cu132",
+    "numpy": "2.5.3",
+    "pandas": "3.0.5"
+  },
+  "python": "3.13.18",
+  "minutes": 1.2,
+  "sp500_available": true
+}
